@@ -26,3 +26,23 @@ func TestToSnakeCase(t *testing.T) {
 		}
 	}
 }
+
+func TestToIdentifierPart(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"", ""},
+		{"park", "park"},
+		{"not used (reserved)", "not_used_reserved"},
+		{"n/a", "n_a"},
+		{"-1", "1"},
+		{"100 %", "100"},
+	}
+	for _, test := range tests {
+		have := ToIdentifierPart(test.input)
+		if have != test.want {
+			t.Errorf("input=%q:\nhave: %q\nwant: %q", test.input, have, test.want)
+		}
+	}
+}

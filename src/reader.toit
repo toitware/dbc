@@ -9,8 +9,21 @@ class Reader:
 
   constructor .data_:
 
-  read bit_offset/int bit_size/int --signed=false:
-    bits := read_bits_ bit_offset bit_size
+  /**
+  Reads the value with $bit_size bits at the given $bit_offset.
+
+  The bits of each byte are counted from the least significant one.
+  If $big_endian is false, then $bit_offset is the position of the least significant
+    bit of the value. Otherwise it is the position of the most significant bit.
+    This is the same as in DBC files.
+
+  If $float is true, returns the 32 or 64 bits as a floating-point number.
+  */
+  read bit_offset/int bit_size/int --signed=false --big_endian/bool=false --float/bool=false -> num:
+    bits := big_endian
+        ? read_bits_big_endian_ bit_offset bit_size
+        : read_bits_ bit_offset bit_size
+    if float: return bit_size == 32 ? (float32_ bits) : (float64_ bits)
     if signed: bits = (bits << (64 - bit_size)) >> (64 - bit_size)
     return bits
 
@@ -41,6 +54,22 @@ class Reader:
       offset_in_byte = 0
 
     return result
+
+  read_bits_big_endian_ bit_offset/int bit_size/int -> int:
+    byte_offset := bit_offset >> 3
+    available := (bit_offset & 0b111) + 1
+    result := 0
+    while bit_size > 0:
+      width := min available bit_size
+      value := data_[byte_offset++] >> (available - width)
+      result = (result << width) | (value & ((1 << width) - 1))
+      bit_size -= width
+      available = 8
+    return result
+
+  // The parameter 'float' of $read shadows the class.
+  static float32_ bits/int -> float: return float.from_bits32 bits
+  static float64_ bits/int -> float: return float.from_bits bits
 
 /**
 Converts the raw value to the physical values, as describes by the parameters.

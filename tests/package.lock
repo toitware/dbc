@@ -1,0 +1,5 @@
+prefixes:
+  dbc: dbc
+packages:
+  dbc:
+    path: ..
