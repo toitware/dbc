@@ -334,17 +334,32 @@ func processSignal(w *toit.Writer, msg *Message, s dbc.SignalDef) {
 func processValueDescription(w *toit.Writer, valueDescription *dbc.ValueDescriptionsDef) {
 	w.EndLine()
 	prefix := toit.ToSnakeCase(signalName(valueDescription.SignalName))
-	used := map[string]bool{}
-	for _, value := range valueDescription.ValueDescriptions {
-		name := strings.ToUpper(prefix + "_" + toit.ToIdentifierPart(toit.ToSnakeCase(value.Description)))
-		if used[name] {
-			// Different descriptions can lead to the same name. The value makes the name unique.
-			name += "_" + toit.ToIdentifierPart(strconv.FormatFloat(value.Value, 'g', -1, 64))
-		}
-		used[name] = true
-		w.StaticConst(name, "num", strconv.FormatFloat(value.Value, 'g', -1, 64))
+	names := valueNames(prefix, valueDescription.ValueDescriptions)
+	for i, value := range valueDescription.ValueDescriptions {
+		w.StaticConst(names[i], "num", strconv.FormatFloat(value.Value, 'g', -1, 64))
 	}
 	w.NewLine()
+}
+
+// valueNames returns a unique constant name for each of the values.
+func valueNames(prefix string, values []dbc.ValueDescriptionDef) []string {
+	var names []string
+	used := map[string]bool{}
+	for _, value := range values {
+		name := strings.ToUpper(prefix + "_" + toit.ToIdentifierPart(toit.ToSnakeCase(value.Description)))
+		if used[name] {
+			// Different descriptions can lead to the same name. Add the value.
+			name += "_" + toit.ToIdentifierPart(strconv.FormatFloat(value.Value, 'g', -1, 64))
+		}
+		// Still not unique if, for example, the values are 3 and -3.
+		unique := name
+		for i := 2; used[unique]; i++ {
+			unique = name + "_" + strconv.Itoa(i)
+		}
+		used[unique] = true
+		names = append(names, unique)
+	}
+	return names
 }
 
 func signalName(name dbc.Identifier) string {

@@ -15,6 +15,11 @@ test_little_endian:
   expect_equals 0xff (reader.read 20 8)
   expect_equals -1 (reader.read 20 12 --signed)
 
+  // Without '--float' the result is an integer, and can be used as one.
+  value/int := reader.read 0 16
+  expect_equals 0x34 (value & 0xff)
+  expect_equals 0x34 ((reader.read 0 16) & 0xff)
+
 test_big_endian:
   // The values are the ones of the Python package 'cantools'.
   reader := dbc.Reader #[0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0]

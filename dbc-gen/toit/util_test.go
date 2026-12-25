@@ -34,6 +34,7 @@ func TestToIdentifierPart(t *testing.T) {
 	}{
 		{"", ""},
 		{"park", "park"},
+		{"_reserved_", "_reserved_"},
 		{"not used (reserved)", "not_used_reserved"},
 		{"n/a", "n_a"},
 		{"-1", "1"},

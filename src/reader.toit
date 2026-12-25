@@ -17,9 +17,10 @@ class Reader:
     bit of the value. Otherwise it is the position of the most significant bit.
     This is the same as in DBC files.
 
-  If $float is true, returns the 32 or 64 bits as a floating-point number.
+  If $float is true, returns the 32 or 64 bits as a floating-point number. Otherwise
+    returns an integer.
   */
-  read bit_offset/int bit_size/int --signed=false --big_endian/bool=false --float/bool=false -> num:
+  read bit_offset/int bit_size/int --signed=false --big_endian/bool=false --float/bool=false:
     bits := big_endian
         ? read_bits_big_endian_ bit_offset bit_size
         : read_bits_ bit_offset bit_size
