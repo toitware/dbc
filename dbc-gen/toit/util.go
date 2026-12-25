@@ -18,6 +18,17 @@ func ToSnakeCase(str string) string {
 	return strings.ToLower(snake)
 }
 
+var invalidIdentifierChars = regexp.MustCompile("[^a-zA-Z0-9_]+")
+
+// ToIdentifierPart replaces everything that isn't allowed in an identifier with "_".
+// The result may start with a digit. Doesn't change strings that are already valid.
+func ToIdentifierPart(str string) string {
+	if !invalidIdentifierChars.MatchString(str) {
+		return str
+	}
+	return strings.Trim(invalidIdentifierChars.ReplaceAllString(str, "_"), "_")
+}
+
 func ToCamelCase(str string) string {
 	return strcase.ToCamel(str)
 }
