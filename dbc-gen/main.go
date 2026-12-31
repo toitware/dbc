@@ -40,6 +40,7 @@ func genStubs(cmd *cobra.Command, args []string) error {
 	var msgs []*dbc.MessageDef
 	multiplexerValues := map[dbc.MessageID][]*dbc.SignalMultiplexValueDef{}
 	valueDescriptions := map[dbc.MessageID][]*dbc.ValueDescriptionsDef{}
+	floatSignals := map[dbc.MessageID]map[dbc.Identifier]bool{}
 
 	for _, file := range args {
 		data, err := ioutil.ReadFile(file)
@@ -65,6 +66,13 @@ func genStubs(cmd *cobra.Command, args []string) error {
 				list := valueDescriptions[def.MessageID]
 				list = append(list, def)
 				valueDescriptions[def.MessageID] = list
+			case *dbc.SignalValueTypeDef:
+				if def.SignalValueType != dbc.SignalValueTypeInt {
+					if floatSignals[def.MessageID] == nil {
+						floatSignals[def.MessageID] = map[dbc.Identifier]bool{}
+					}
+					floatSignals[def.MessageID][def.SignalName] = true
+				}
 			}
 		}
 	}
@@ -74,7 +82,7 @@ func genStubs(cmd *cobra.Command, args []string) error {
 	w.Import("dbc")
 
 	for _, msg := range msgs {
-		if err := processMessage(msg, multiplexerValues[msg.MessageID], valueDescriptions[msg.MessageID], w); err != nil {
+		if err := processMessage(msg, multiplexerValues[msg.MessageID], valueDescriptions[msg.MessageID], floatSignals[msg.MessageID], w); err != nil {
 			return err
 		}
 	}
@@ -89,7 +97,9 @@ func genStubs(cmd *cobra.Command, args []string) error {
 
 type Multiplex struct {
 	MultiplexerSwitch dbc.Identifier
-	Value             uint64
+	// The signal is present if the value of the switch is in this range.
+	RangeStart uint64
+	RangeEnd   uint64
 }
 type Message struct {
 	Message              *dbc.MessageDef
@@ -97,15 +107,45 @@ type Message struct {
 	SignalsByName        map[dbc.Identifier]dbc.SignalDef
 	MultiplexedBy        map[dbc.Identifier][]dbc.Identifier
 	MultiplexSignals     map[dbc.Identifier]*Multiplex
+	FloatSignals         map[dbc.Identifier]bool
 }
 
-func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexValueDef, valueDescriptions []*dbc.ValueDescriptionsDef, w *toit.Writer) error {
+// signalGroups returns the signals that are multiplexed by the given switch.
+// Signals that are present for the same values of the switch are in the same group.
+func (m *Message) signalGroups(multiplexerSwitch dbc.Identifier) [][]dbc.Identifier {
+	var groups [][]dbc.Identifier
+	indexes := map[Multiplex]int{}
+	for _, s := range m.MultiplexedBy[multiplexerSwitch] {
+		key := *m.MultiplexSignals[s]
+		index, ok := indexes[key]
+		if !ok {
+			index = len(groups)
+			indexes[key] = index
+			groups = append(groups, nil)
+		}
+		groups[index] = append(groups[index], s)
+	}
+	return groups
+}
+
+// multiplexerSwitch returns the signal that is itself a multiplexer switch, if there is one.
+func (m *Message) multiplexerSwitch(signals []dbc.Identifier) *dbc.SignalDef {
+	for _, name := range signals {
+		if s := m.SignalsByName[name]; s.IsMultiplexerSwitch {
+			return &s
+		}
+	}
+	return nil
+}
+
+func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexValueDef, valueDescriptions []*dbc.ValueDescriptionsDef, floatSignals map[dbc.Identifier]bool, w *toit.Writer) error {
 	message := &Message{
 		Message:              msg,
 		ExtendedMultiplexers: extMultiplexers,
 		SignalsByName:        map[dbc.Identifier]dbc.SignalDef{},
 		MultiplexedBy:        map[dbc.Identifier][]dbc.Identifier{},
 		MultiplexSignals:     map[dbc.Identifier]*Multiplex{},
+		FloatSignals:         floatSignals,
 	}
 	for _, s := range msg.Signals {
 		message.SignalsByName[s.Name] = s
@@ -114,7 +154,8 @@ func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexV
 	for _, m := range extMultiplexers {
 		message.MultiplexSignals[m.Signal] = &Multiplex{
 			MultiplexerSwitch: m.MultiplexerSwitch,
-			Value:             m.RangeStart,
+			RangeStart:        m.RangeStart,
+			RangeEnd:          m.RangeEnd,
 		}
 		message.MultiplexedBy[m.MultiplexerSwitch] = append(message.MultiplexedBy[m.MultiplexerSwitch], m.Signal)
 	}
@@ -131,7 +172,8 @@ func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexV
 			if _, ok := message.MultiplexSignals[s.Name]; !ok {
 				message.MultiplexSignals[s.Name] = &Multiplex{
 					MultiplexerSwitch: multiplexerSwitch.Name,
-					Value:             s.MultiplexerSwitch,
+					RangeStart:        s.MultiplexerSwitch,
+					RangeEnd:          s.MultiplexerSwitch,
 				}
 				message.MultiplexedBy[multiplexerSwitch.Name] = append(message.MultiplexedBy[multiplexerSwitch.Name], s.Name)
 			}
@@ -140,7 +182,7 @@ func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexV
 		}
 	}
 
-	processMultiplexMessage(message, multiplexerSwitch, baseSignals, nil, "", valueDescriptions, w)
+	processMultiplexMessage(message, baseSignals, nil, "", valueDescriptions, w)
 
 	w.StartClass(string(msg.Name)+"Decoder", "", "dbc.Decoder")
 
@@ -155,7 +197,7 @@ func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexV
 	w.Parameter("reader", "dbc.Reader")
 	w.EndFunctionDecl(string(msg.Name))
 
-	processDecodeMessage(message, multiplexerSwitch, baseSignals, nil, "", w)
+	processDecodeMessage(message, baseSignals, nil, "", w)
 
 	w.EndFunction()
 
@@ -164,10 +206,10 @@ func processMessage(msg *dbc.MessageDef, extMultiplexers []*dbc.SignalMultiplexV
 	return nil
 }
 
-func processMultiplexMessage(msg *Message, signal dbc.SignalDef, signals []dbc.Identifier, baseSignals []dbc.Identifier, baseName string, valueDescriptions []*dbc.ValueDescriptionsDef, w *toit.Writer) {
+func processMultiplexMessage(msg *Message, signals []dbc.Identifier, baseSignals []dbc.Identifier, baseName string, valueDescriptions []*dbc.ValueDescriptionsDef, w *toit.Writer) {
 	newName := string(msg.Message.Name)
 	if baseName != "" {
-		newName = baseName + "_" + string(signal.Name)
+		newName = baseName + "_" + string(signals[0])
 	}
 
 	w.StartClass(newName, baseName)
@@ -212,17 +254,17 @@ func processMultiplexMessage(msg *Message, signal dbc.SignalDef, signals []dbc.I
 	w.EndClass()
 	w.NewLine()
 
-	if signal.IsMultiplexerSwitch {
-		for _, s := range msg.MultiplexedBy[signal.Name] {
-			processMultiplexMessage(msg, msg.SignalsByName[s], []dbc.Identifier{s}, append(baseSignals, signals...), newName, nil, w)
+	if multiplexerSwitch := msg.multiplexerSwitch(signals); multiplexerSwitch != nil {
+		for _, group := range msg.signalGroups(multiplexerSwitch.Name) {
+			processMultiplexMessage(msg, group, append(baseSignals, signals...), newName, nil, w)
 		}
 	}
 }
 
-func processDecodeMessage(msg *Message, signal dbc.SignalDef, signals []dbc.Identifier, baseSignals []dbc.Identifier, baseName string, w *toit.Writer) {
+func processDecodeMessage(msg *Message, signals []dbc.Identifier, baseSignals []dbc.Identifier, baseName string, w *toit.Writer) {
 	name := string(msg.Message.Name)
 	if baseName != "" {
-		name = baseName + "_" + string(signal.Name)
+		name = baseName + "_" + string(signals[0])
 	}
 
 	args := ""
@@ -234,51 +276,43 @@ func processDecodeMessage(msg *Message, signal dbc.SignalDef, signals []dbc.Iden
 	}
 
 	for _, s := range signals {
-		processSignal(w, msg.Message, msg.SignalsByName[s])
+		processSignal(w, msg, msg.SignalsByName[s])
 	}
 
-	if signal.IsMultiplexerSwitch {
-		for _, s := range msg.MultiplexedBy[signal.Name] {
-			m := msg.MultiplexSignals[s]
-			w.Literal(fmt.Sprintf("if %s == %d", signal.Name, m.Value))
+	if multiplexerSwitch := msg.multiplexerSwitch(signals); multiplexerSwitch != nil {
+		for _, group := range msg.signalGroups(multiplexerSwitch.Name) {
+			m := msg.MultiplexSignals[group[0]]
+			if m.RangeStart == m.RangeEnd {
+				w.Literal(fmt.Sprintf("if %s == %d", multiplexerSwitch.Name, m.RangeStart))
+			} else {
+				w.Literal(fmt.Sprintf("if %d <= %s <= %d", m.RangeStart, multiplexerSwitch.Name, m.RangeEnd))
+			}
 			w.StartBlock(false)
 
-			processDecodeMessage(msg, msg.SignalsByName[s], []dbc.Identifier{s}, append(baseSignals, signals...), name, w)
+			processDecodeMessage(msg, group, append(baseSignals, signals...), name, w)
 
 			w.EndBlock(false)
 		}
-
-		w.Variable("message", name, name+args)
-		w.ReturnStart()
-		w.Argument("message")
-		w.ReturnEnd()
-	} else {
-		w.Variable("message", name, name+args)
-		w.ReturnStart()
-		w.Argument("message")
-		w.ReturnEnd()
 	}
+	w.Variable("message", name, name+args)
+	w.ReturnStart()
+	w.Argument("message")
+	w.ReturnEnd()
 }
 
-func startBit(s dbc.SignalDef) int {
-	if !s.IsBigEndian {
-		return int(s.StartBit)
-	}
-
-	startBit := 8 * (s.StartBit / 8)
-	startBit += s.StartBit%8 + 1
-	startBit -= s.Size
-	return int(startBit)
-}
-
-func processSignal(w *toit.Writer, msg *dbc.MessageDef, s dbc.SignalDef) {
+func processSignal(w *toit.Writer, msg *Message, s dbc.SignalDef) {
 	w.Variable(signalName(s.Name), "num", "0")
 	w.StartAssignment(signalName(s.Name))
 	w.StartCall(" reader.read")
-	w.Argument(strconv.Itoa(startBit(s)))
+	w.Argument(strconv.Itoa(int(s.StartBit)))
 	w.Argument(strconv.Itoa(int(s.Size)))
-	if s.IsSigned {
+	if msg.FloatSignals[s.Name] {
+		w.Argument("--float")
+	} else if s.IsSigned {
 		w.Argument("--signed")
+	}
+	if s.IsBigEndian {
+		w.Argument("--big_endian")
 	}
 	w.EndAssignment()
 	w.EndCall()
@@ -300,11 +334,32 @@ func processSignal(w *toit.Writer, msg *dbc.MessageDef, s dbc.SignalDef) {
 func processValueDescription(w *toit.Writer, valueDescription *dbc.ValueDescriptionsDef) {
 	w.EndLine()
 	prefix := toit.ToSnakeCase(signalName(valueDescription.SignalName))
-	for _, value := range valueDescription.ValueDescriptions {
-		name := strings.ToUpper(prefix + "_" + toit.ToSnakeCase(value.Description))
-		w.StaticConst(name, "num", strconv.FormatFloat(value.Value, 'g', -1, 64))
+	names := valueNames(prefix, valueDescription.ValueDescriptions)
+	for i, value := range valueDescription.ValueDescriptions {
+		w.StaticConst(names[i], "num", strconv.FormatFloat(value.Value, 'g', -1, 64))
 	}
 	w.NewLine()
+}
+
+// valueNames returns a unique constant name for each of the values.
+func valueNames(prefix string, values []dbc.ValueDescriptionDef) []string {
+	var names []string
+	used := map[string]bool{}
+	for _, value := range values {
+		name := strings.ToUpper(prefix + "_" + toit.ToIdentifierPart(toit.ToSnakeCase(value.Description)))
+		if used[name] {
+			// Different descriptions can lead to the same name. Add the value.
+			name += "_" + toit.ToIdentifierPart(strconv.FormatFloat(value.Value, 'g', -1, 64))
+		}
+		// Still not unique if, for example, the values are 3 and -3.
+		unique := name
+		for i := 2; used[unique]; i++ {
+			unique = name + "_" + strconv.Itoa(i)
+		}
+		used[unique] = true
+		names = append(names, unique)
+	}
+	return names
 }
 
 func signalName(name dbc.Identifier) string {
